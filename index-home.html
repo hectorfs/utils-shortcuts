@@ -202,6 +202,20 @@
       transition: transform .12s ease, background-color .18s ease;
     }
     .shortcut-link:hover { color: #fff; background: var(--surface-hover); transform: translateY(-1px); }
+    .shortcut-link.search-selected {
+      position: relative;
+      z-index: 1;
+      border: 2px solid #c45a16;
+      color: #2b2118;
+      background: #fff0df;
+      box-shadow: 0 0 0 2px rgba(196, 90, 22, .18);
+    }
+    .shortcut-link.search-selected::before {
+      content: "▶";
+      margin-right: 8px;
+      color: #a8490b;
+      font-size: .82em;
+    }
     .favorite-toggle {
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -521,6 +535,7 @@
       const localShortcuts = sourceShortcuts.filter(item => item.dataset.id.startsWith('local-'));
       const linkGroups = [...document.querySelectorAll('#link-groups .group')];
       const totalLinks = linkGroups.reduce((total, group) => total + group.querySelectorAll('.shortcut').length, 0) + localShortcuts.length;
+      let selectedSearchId = null;
 
       function savedFavorites() {
         try {
@@ -672,6 +687,7 @@
         matches.forEach(source => {
           const item = document.createElement('div');
           item.className = 'shortcut';
+          item.dataset.searchId = source.dataset.id;
           const link = source.querySelector('.shortcut-link').cloneNode(true);
           highlightMatch(link, link.textContent, term);
           item.append(link);
@@ -683,6 +699,7 @@
       }
 
       function filterLinks() {
+        selectedSearchId = null;
         const term = normalize(search.value.trim());
         let visible = 0;
         linkGroups.forEach(group => {
@@ -714,22 +731,134 @@
         });
         count.textContent = visible + ' de ' + totalLinks + ' enlaces';
         emptySearch.hidden = visible !== 0;
+        updateSelectedSearchItems(visibleSearchItems());
+      }
+
+      function visibleSearchItems() {
+        const items = new Map();
+        document.querySelectorAll('#panel-links .shortcut-link').forEach(link => {
+          if (link.closest('[hidden]')) return;
+          const item = link.closest('.shortcut');
+          const id = item.dataset.id || item.dataset.favoriteId || item.dataset.searchId;
+          if (!id) return;
+          if (!items.has(id)) {
+            const source = shortcutById.get(id);
+            if (!source) return;
+            items.set(id, { id, source, links: [] });
+          }
+          items.get(id).links.push(link);
+        });
+        return [...items.values()];
+      }
+
+      function searchLinkPosition(link) {
+        const bounds = link.getBoundingClientRect();
+        return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+      }
+
+      function initialSearchItem(visibleItems, key) {
+        const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+        const axis = horizontal ? 'x' : 'y';
+        const sign = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+        const otherAxis = horizontal ? 'y' : 'x';
+        const choices = visibleItems.flatMap(item => item.links.map(link => ({
+          item,
+          link,
+          position: searchLinkPosition(link)
+        })));
+        choices.sort((a, b) => {
+          const primary = sign * (a.position[axis] - b.position[axis]);
+          return primary || a.position[otherAxis] - b.position[otherAxis];
+        });
+        return choices[0];
+      }
+
+      function nextSearchItem(visibleItems, currentItem, key) {
+        const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+        const axis = horizontal ? 'x' : 'y';
+        const sign = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+        const otherAxis = horizontal ? 'y' : 'x';
+        const currentLinks = currentItem.links.map(link => ({ link, position: searchLinkPosition(link) }));
+        let best = null;
+
+        visibleItems.filter(item => item.id !== currentItem.id).forEach(item => {
+          item.links.forEach(link => {
+            const position = searchLinkPosition(link);
+            currentLinks.forEach(current => {
+              const primary = sign * (position[axis] - current.position[axis]);
+              if (primary <= 8) return;
+              const cross = Math.abs(position[otherAxis] - current.position[otherAxis]);
+              const score = primary + cross * 2;
+              if (!best || score < best.score) best = { item, link, score };
+            });
+          });
+        });
+        if (best) return best;
+
+        const allLinks = visibleItems.flatMap(item => item.links.map(link => ({
+          item,
+          link,
+          position: searchLinkPosition(link)
+        })));
+        const coordinates = allLinks.map(entry => entry.position[axis]);
+        const min = Math.min(...coordinates);
+        const max = Math.max(...coordinates);
+        if (max - min <= 8) return null;
+        const edge = sign > 0 ? min : max;
+        currentLinks.forEach(current => {
+          visibleItems.filter(item => item.id !== currentItem.id).forEach(item => {
+            item.links.forEach(link => {
+              const position = searchLinkPosition(link);
+              if (Math.abs(position[axis] - edge) > 8) return;
+              const primary = Math.abs(position[axis] - current.position[axis]);
+              const cross = Math.abs(position[otherAxis] - current.position[otherAxis]);
+              const score = primary + cross * 2;
+              if (!best || score < best.score) best = { item, link, score };
+            });
+          });
+        });
+        return best;
+      }
+
+      function updateSelectedSearchItems(visibleItems) {
+        const visibleIds = new Set(visibleItems.map(item => item.id));
+        if (!visibleIds.has(selectedSearchId)) selectedSearchId = null;
+        document.querySelectorAll('#panel-links .shortcut-link').forEach(link => {
+          const item = link.closest('.shortcut');
+          const id = item.dataset.id || item.dataset.favoriteId || item.dataset.searchId;
+          link.classList.toggle('search-selected', id === selectedSearchId && visibleIds.has(id));
+        });
       }
 
       search.addEventListener('input', filterLinks);
       search.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && search.value) {
+        if (event.key === 'Escape' && (search.value || selectedSearchId)) {
           event.preventDefault();
           search.value = '';
           search.dispatchEvent(new Event('input', { bubbles: true }));
           return;
         }
-        if (event.key === 'Enter' && !event.isComposing) {
-          const visibleLinks = [...document.querySelectorAll('#panel-links .shortcut-link')]
-            .filter(link => !link.closest('[hidden]'));
-          if (visibleLinks.length === 1) {
+        if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key) && search.value.trim()) {
+          const visibleItems = visibleSearchItems();
+          if (visibleItems.length > 1) {
             event.preventDefault();
-            visibleLinks[0].click();
+            const currentItem = visibleItems.find(item => item.id === selectedSearchId);
+            const next = currentItem
+              ? nextSearchItem(visibleItems, currentItem, event.key)
+              : initialSearchItem(visibleItems, event.key);
+            if (!next) return;
+            selectedSearchId = next.item.id;
+            updateSelectedSearchItems(visibleItems);
+            next.link.scrollIntoView({ block: 'nearest' });
+          }
+          return;
+        }
+        if (event.key === 'Enter' && !event.isComposing) {
+          const visibleItems = visibleSearchItems();
+          const selectedItem = visibleItems.find(item => item.id === selectedSearchId);
+          if (visibleItems.length === 1 || selectedItem) {
+            event.preventDefault();
+            (selectedItem || visibleItems[0]).source.querySelector('.shortcut-link').click();
           }
         }
       });
